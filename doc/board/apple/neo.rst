@@ -34,9 +34,11 @@ values.
 
 Validation: cross-build, repeated hardware starts enumerating the internal VIA
 USB2 hub, two successive start/stop cycles, and Linux subsequently mounting
-the on-disk ext4 root with all six CPUs online. No external device is presently
-connected to the USB2-only connector (confirmed by SN201202x connection
-status). External mass-storage, external HID, both-connector hotplug and
+the on-disk ext4 root with all six CPUs online. That handoff test disabled the
+Linux USB/Type-C nodes, so it does not qualify Linux takeover of these devices.
+No external device was present in that test
+on the USB2-only connector (confirmed by SN201202x connection status).
+External mass-storage, external HID, both-connector hotplug and
 SuperSpeed have not been qualified. The USB3-capable connector is occupied
 by the development host during these tests.
 
