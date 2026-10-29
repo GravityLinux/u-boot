@@ -152,6 +152,19 @@ static int get_rtkit_helper(struct udevice *dev)
 	return 0;
 }
 
+/* Refuse unsupported ring firmware before DM probes its IOMMU. The FIFO
+ * handoff below cannot unregister a Neo shared-memory ring, and replacing
+ * the helper's firmware mappings would break the following Linux boot.
+ */
+static int apple_mtp_kbd_of_to_plat(struct udevice *dev)
+{
+	if (device_is_compatible(dev, "apple,t8140-dockchannel-hid")) {
+		dev_warn(dev, "Neo MTP ring handoff is not supported; preserving firmware state\n");
+		return -EOPNOTSUPP;
+	}
+	return 0;
+}
+
 static int apple_mtp_kbd_probe(struct udevice *dev)
 {
 	struct apple_mtp_kbd_priv *priv = dev_get_priv(dev);
@@ -240,6 +253,7 @@ U_BOOT_DRIVER(apple_mtp_kbd) = {
 	.name = "apple_mtp_kbd",
 	.id = UCLASS_KEYBOARD,
 	.of_match = apple_mtp_kbd_of_match,
+	.of_to_plat = apple_mtp_kbd_of_to_plat,
 	.probe = apple_mtp_kbd_probe,
 	.remove = apple_mtp_kbd_remove,
 	.priv_auto = sizeof(struct apple_mtp_kbd_priv),
