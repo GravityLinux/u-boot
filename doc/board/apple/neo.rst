@@ -1,0 +1,69 @@
+.. SPDX-License-Identifier: GPL-2.0-only
+
+MacBook Neo (T8140)
+==================
+
+This port uses the existing Apple NVMe, power-domain, pinctrl, mailbox and
+simple-framebuffer drivers. T8140 uses the existing M4-family CPU memory map.
+There is no native DCP firmware driver in U-Boot: m1n1 supplies an initialized
+framebuffer. U-Boot can display its console without renegotiating a display
+link or owning DCP firmware. Mode changes and new display connections remain
+the operating system's responsibility.
+
+USB
+---
+
+The T8130-generation ATC driver implements the shared USB2 host path used by
+both connectors. It initializes the dummy PIPE backend, separate PIPE clocks,
+USB2 power and host signals before releasing DWC3 reset. Host selection must
+be programmed while the PHY is off. The DWC3 driver consumes the factory host,
+cfg-host and PIPE tables exported from the live ADT by m1n1; do not substitute
+fixed tables from another machine. All register windows are DT named resources.
+
+The suspend-clock scale fallback and CIO timings match the already-tested
+Linux driver. Shutdown stops xHCI DMA before powering down the PHY, and OS
+handoff invokes shutdown even when the boot source is NVMe.
+
+Only USB2 is implemented by this initial PHY port. The SuperSpeed backend stays
+on dummy; this is not a USB3 or native DisplayPort implementation. SN201202x
+Type-C policy, negotiated orientation and the complete SuperSpeed PHY sequence
+are not ported. A native SuperSpeed port also needs a defined takeover of
+firmware-owned PHY/display state; the simple-framebuffer path does not own
+that firmware interface. Do not force a lane orientation or monitor-specific
+values.
+
+Validation: cross-build, repeated hardware starts enumerating the internal VIA
+USB2 hub, two successive start/stop cycles, and Linux subsequently mounting
+the on-disk ext4 root with all six CPUs online. No external device is presently
+connected to the USB2-only connector (confirmed by SN201202x connection
+status). External mass-storage, external HID, both-connector hotplug and
+SuperSpeed have not been qualified. The USB3-capable connector is occupied
+by the development host during these tests.
+
+MTP
+---
+
+The Neo's keyboard/trackpad firmware uses a 2 MiB DMA receive ring; the
+existing U-Boot MTP driver understands only the older FIFO transport. The
+Neo is rejected during of_to_plat, before driver-model IOMMU attachment can
+replace the firmware mappings. Other machines retain the existing driver.
+
+The Linux driver documents ring registration and interface initialization,
+but does not provide a bootloader-to-Linux ring-unregister/cold-restart
+protocol. Existing U-Boot shutdown quiesces the helper and replays FIFO init
+messages; that is insufficient to establish the shared ring's lifetime.
+Also, probing the existing U-Boot DART driver replaces all firmware stream
+mappings. Keyboard bring-up would require resolving both issues first.
+
+MTP input is deliberately deferred under the instruction to skip features
+requiring additional reverse engineering of shutdown or OS handoff. No
+ring is registered, no speculative helper reset is attempted, and the
+firmware's mappings are left available for Linux. A USB keyboard can serve
+as boot input once external HID has been hardware-qualified.
+
+Provenance
+----------
+
+The register sequences and transport requirements above come from the
+existing Gravity Linux drivers at a0126e397483 and m1n1's ADT metadata.
+No Apple executable inspection or disassembly was used for this port.
