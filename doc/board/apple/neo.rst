@@ -42,6 +42,15 @@ External mass-storage, external HID, both-connector hotplug and
 SuperSpeed have not been qualified. The USB3-capable connector is occupied
 by the development host during these tests.
 
+Subsequent automatic stage-1 -> stage-2 -> U-Boot -> Linux qualification
+passed twice with Linux USB/Type-C enabled, all six CPUs and an ext4 NVMe
+root. Linux bound both SN201202x controllers, enumerated the attached
+28.9 GiB USB drive, and read 4 MiB from it on each run. Saved kernel logs
+contained no Oops, warning, panic or SError. These runs use Linux callback
+fixes 93cae3f584a6 and 8527bd8a2146 on integration base a0126e397483.
+This verifies connected-device takeover; external U-Boot storage/HID and
+both-port hotplug remain unqualified.
+
 MTP
 ---
 
