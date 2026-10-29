@@ -18,10 +18,14 @@ from ``gravity-alpha-20260925`` and the Neo changes described here. With an
 AArch64 cross compiler installed, build from a fresh checkout on Linux::
 
     make CROSS_COMPILE=aarch64-linux-gnu- apple_m1_defconfig
-    make CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc)
+    make CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) u-boot.bin
 
 On macOS, use GNU Make (``gmake``) and an appropriate AArch64 cross-compiler
-prefix. The tested payload is ``u-boot.bin``. It is a U-Boot payload, not a
+prefix. Standard U-Boot host prerequisites include a compiler, Python 3,
+Bison, Flex, OpenSSL development headers and ``dtc``. This Apple defconfig
+also builds EFI capsule tooling and needs the host GnuTLS development
+package (``libgnutls28-dev`` on Debian/Ubuntu).
+The tested payload is ``u-boot.bin``. It is a U-Boot payload, not a
 standalone Apple boot object. The tested stage 2 concatenates a raw m1n1
 image, the matching ``t8140-j700.dtb``, and gzip-compressed ``u-boot.bin``.
 Use a matching Neo m1n1 handoff implementation: it supplies the initialized
