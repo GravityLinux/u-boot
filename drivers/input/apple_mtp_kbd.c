@@ -214,6 +214,19 @@ static int apple_mtp_kbd_probe(struct udevice *dev)
 	return input_stdio_register(sdev);
 }
 
+static int apple_mtp_kbd_bind(struct udevice *dev)
+{
+	/*
+	 * The T8132 MTP firmware does not survive being quiesced and woken up
+	 * again by the next stage, and the MTP cannot be reset. Leave the MTP
+	 * untouched on T8132 so that the OS can boot it from cold.
+	 */
+	if (of_machine_is_compatible("apple,t8132"))
+		return -ENODEV;
+
+	return 0;
+}
+
 static int apple_mtp_kbd_remove(struct udevice *dev)
 {
 	struct apple_mtp_kbd_priv *priv = dev_get_priv(dev);
@@ -254,6 +267,7 @@ U_BOOT_DRIVER(apple_mtp_kbd) = {
 	.id = UCLASS_KEYBOARD,
 	.of_match = apple_mtp_kbd_of_match,
 	.of_to_plat = apple_mtp_kbd_of_to_plat,
+	.bind = apple_mtp_kbd_bind,
 	.probe = apple_mtp_kbd_probe,
 	.remove = apple_mtp_kbd_remove,
 	.priv_auto = sizeof(struct apple_mtp_kbd_priv),
