@@ -14,6 +14,7 @@
 #include <nvme.h>
 #include <part.h>
 
+#include <asm/arch/rtkit.h>
 #include <asm/armv8/mmu.h>
 #include <asm/cache.h>
 #include <asm/global_data.h>
@@ -1424,6 +1425,10 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 	struct udevice *dev;
 	const char *stdoutname;
 	int node, ret;
+
+	ret = apple_rtkit_helper_handoff(blob);
+	if (ret)
+		return ret;
 
 	if (!fdt_node_check_compatible(blob, 0, "apple,j773g")) {
 		apple_radio_calibration(blob, "pci14e4,5f72", "brcm,taurus-bf-cal-blob",

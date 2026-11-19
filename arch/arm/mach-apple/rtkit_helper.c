@@ -4,6 +4,7 @@
  */
 
 #include <dm.h>
+#include <dm/uclass-internal.h>
 #include <mailbox.h>
 #include <mapmem.h>
 #include <reset.h>
@@ -24,11 +25,31 @@ struct rtkit_helper_priv {
 	struct mbox_chan chan;
 	struct apple_rtkit *rtk;
 	bool sram_stolen;
+	bool keep_running;
+	fdt_size_t sram_free;
 };
+
+/* All live-session buffers must outlast U-Boot's DRAM allocations and DART. */
+static int shmem_setup_sram(struct udevice *dev, struct apple_rtkit_buffer *buf)
+{
+	struct rtkit_helper_priv *priv = dev_get_priv(dev);
+	fdt_size_t size, need = ALIGN(buf->size, SZ_16K);
+	fdt_addr_t addr = dev_read_addr_size_name(dev, "sram", &size);
+
+	if (addr == FDT_ADDR_T_NONE || !need || need > priv->sram_free)
+		return -ENOMEM;
+
+	priv->sram_free -= need;
+	buf->dva = addr + priv->sram_free;
+	return 0;
+}
 
 static int shmem_setup(void *cookie, struct apple_rtkit_buffer *buf) {
 	struct udevice *dev = cookie;
 	struct rtkit_helper_priv *priv = dev_get_priv(dev);
+
+	if (!buf->is_mapped && priv->keep_running)
+		return shmem_setup_sram(dev, buf);
 
 	if (!buf->is_mapped) {
 		/*
@@ -85,6 +106,20 @@ static int rtkit_helper_probe(struct udevice *dev)
 	if (ret < 0)
 		return ret;
 
+	/*
+	 * T8132 MTP cannot resume after quiesce. The matching OS helper
+	 * adopts a live session when the DT provides its private SRAM tail.
+	 */
+	if (device_is_compatible(dev, "apple,t8132-mtp")) {
+		fdt_size_t size;
+		fdt_addr_t addr = dev_read_addr_size_name(dev, "sram", &size);
+
+		priv->keep_running = addr != FDT_ADDR_T_NONE && size &&
+			IS_ALIGNED(addr, SZ_16K) && IS_ALIGNED(size, SZ_16K);
+		if (priv->keep_running)
+			priv->sram_free = size;
+	}
+
 	ctrl = readl(priv->asc + REG_CPU_CTRL);
 	writel(ctrl | REG_CPU_CTRL_RUN, priv->asc + REG_CPU_CTRL);
 
@@ -112,6 +147,13 @@ static int rtkit_helper_remove(struct udevice *dev)
 	struct rtkit_helper_priv *priv = dev_get_priv(dev);
 	u32 ctrl;
 
+	if (priv->keep_running) {
+		/* Buffers are in SRAM; leave the CPU and RTKit session live. */
+		apple_rtkit_free(priv->rtk);
+		priv->rtk = NULL;
+		return 0;
+	}
+
 	apple_rtkit_shutdown(priv->rtk, APPLE_RTKIT_PWR_STATE_QUIESCED);
 
 	ctrl = readl(priv->asc + REG_CPU_CTRL);
@@ -121,6 +163,33 @@ static int rtkit_helper_remove(struct udevice *dev)
 	priv->rtk = NULL;
 
 	return 0;
+}
+
+/*
+ * Mark the OS tree only when this helper established the live session and
+ * the keyboard on it probed: interfaces announced and keyboard enabled.
+ */
+int apple_rtkit_helper_handoff(void *blob)
+{
+	struct rtkit_helper_priv *priv;
+	struct udevice *dev, *kbd;
+	ofnode node = ofnode_by_compatible(ofnode_null(), "apple,t8132-mtp");
+	ofnode hid = ofnode_by_compatible(ofnode_null(), "apple,dockchannel-hid");
+	int offset;
+
+	if (!ofnode_valid(node) || !ofnode_valid(hid) ||
+	    uclass_find_device_by_ofnode(UCLASS_MISC, node, &dev) ||
+	    !device_active(dev) ||
+	    uclass_find_device_by_ofnode(UCLASS_KEYBOARD, hid, &kbd) ||
+	    !device_active(kbd))
+		return 0;
+	priv = dev_get_priv(dev);
+	if (!priv->keep_running)
+		return 0;
+	offset = fdt_node_offset_by_compatible(blob, -1, "apple,t8132-mtp");
+	if (offset < 0)
+		return 0;
+	return fdt_setprop_empty(blob, offset, "apple,rtkit-live-handoff");
 }
 
 int apple_rtkit_helper_poll(struct udevice *dev, ulong timeout)

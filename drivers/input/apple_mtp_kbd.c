@@ -13,10 +13,15 @@
 #include <asm/arch/rtkit.h>
 #include <asm/io.h>
 #include <linux/input.h>
+#include <linux/delay.h>
+#include <linux/sizes.h>
 #include "apple_kbd.h"
 
 struct apple_mtp_kbd_priv {
 	struct apple_kbd_priv kbd;
+	int keyboard_iface;
+	bool enable_ack;
+	u32 enable_status;
 	struct udevice *helper;
 	void *local;
 	void *rmt;
@@ -90,6 +95,17 @@ static int apple_mtp_kbd_check(struct input_config *input)
 		return ret;
 	}
 
+	/* Only the synchronous interface-enable command is sent here. */
+	if (hdr.channel == 0x11 && hdr.iface == 0 && hdr.length == 12) {
+		u8 ack[16];
+		ret = dockchannel_read(dev, ack, sizeof(ack));
+		if (ret < 0)
+			return ret;
+		priv->enable_status = ack[4] | (u32)ack[5] << 8 |
+			(u32)ack[6] << 16 | (u32)ack[7] << 24;
+		priv->enable_ack = true;
+		return 0;
+	}
 	/* Save comm init messages for the next stage */
 	if (hdr.iface == 0) {
 		int space = priv->fifo_size - priv->init_size;
@@ -109,6 +125,10 @@ static int apple_mtp_kbd_check(struct input_config *input)
 			if (ret < 0)
 				return ret;
 			priv->init_size += need;
+			/* The public init event identifies its interface by name. */
+			if (hdr.length >= 28 && p[sizeof(hdr) + 8] == 0xf0 &&
+			    !memcmp(p + sizeof(hdr) + 12, "keyboard", 8))
+				priv->keyboard_iface = p[sizeof(hdr) + 11];
 		}
 	} else if (hdr.channel == 0x12 && hdr.length == 0x14) {
 		u8 buf[0x18];
@@ -131,6 +151,43 @@ static int apple_mtp_kbd_check(struct input_config *input)
 	}
 
 	return 0;
+}
+
+/* T8132 needs the same interface-enable request used by Linux. */
+static int apple_mtp_kbd_enable(struct udevice *dev)
+{
+	struct apple_mtp_kbd_priv *priv = dev_get_priv(dev);
+	struct keyboard_priv *kbd = dev_get_uclass_priv(dev);
+	u8 pkt[24] = {8, 0x11, 12, 0, 0, 0, 0, 0, 0x80, 0, 2};
+	u32 checksum = 0xffffffff;
+	ulong start = get_timer(0);
+	int i;
+
+	while (priv->keyboard_iface < 0 && get_timer(start) < 2000) {
+		apple_mtp_kbd_check(&kbd->input);
+		udelay(1000);
+	}
+	if (priv->keyboard_iface < 0)
+		return -ENODEV;
+	pkt[16] = 0xb4;
+	pkt[17] = priv->keyboard_iface;
+	for (i = 0; i < 20; i += 4)
+		checksum -= (u32)pkt[i] | (u32)pkt[i+1] << 8 |
+			(u32)pkt[i+2] << 16 | (u32)pkt[i+3] << 24;
+	for (i = 0; i < 4; i++)
+		pkt[20+i] = checksum >> (8*i);
+	start = get_timer(0);
+	while (readl(priv->local + DATA_TX_FREE) < sizeof(pkt))
+		if (get_timer(start) > 100)
+			return -ETIME;
+	for (i = 0; i < sizeof(pkt); i++)
+		writel(pkt[i], priv->local + DATA_TX8);
+	start = get_timer(0);
+	while (!priv->enable_ack && get_timer(start) < 1000) {
+		apple_mtp_kbd_check(&kbd->input);
+		udelay(1000);
+	}
+	return !priv->enable_ack ? -ETIME : priv->enable_status ? -EIO : 0;
 }
 
 static int get_rtkit_helper(struct udevice *dev)
@@ -174,6 +231,7 @@ static int apple_mtp_kbd_probe(struct udevice *dev)
 	int ret;
 	fdt_addr_t reg;
 
+	priv->keyboard_iface = -1;
 	printf("mtp_kbd_probe\n");
 
 	reg = dev_read_addr_name(dev, "data");
@@ -211,18 +269,44 @@ static int apple_mtp_kbd_probe(struct udevice *dev)
 	input_add_tables(input, false);
 	strcpy(sdev->name, "mtpkbd");
 
+	if (device_is_compatible(priv->helper, "apple,t8132-mtp")) {
+		ret = apple_mtp_kbd_enable(dev);
+		if (ret)
+			return ret;
+	}
 	return input_stdio_register(sdev);
 }
 
 static int apple_mtp_kbd_bind(struct udevice *dev)
 {
 	/*
-	 * The T8132 MTP firmware does not survive being quiesced and woken up
-	 * again by the next stage, and the MTP cannot be reset. Leave the MTP
-	 * untouched on T8132 so that the OS can boot it from cold.
+	 * The T8132 MTP firmware does not survive a quiesce and the MTP cannot
+	 * be reset, so once started here it must be adopted by the OS. Start it
+	 * only when the OS device tree says its kernel does that; otherwise
+	 * leave the MTP to the OS to boot from cold.
 	 */
-	if (of_machine_is_compatible("apple,t8132"))
-		return -ENODEV;
+	if (of_machine_is_compatible("apple,t8132")) {
+		u32 phandle;
+		int index;
+		ofnode helper;
+		fdt_addr_t addr;
+		fdt_size_t size;
+
+		if (dev_read_u32(dev, "apple,helper-cpu", &phandle))
+			return -ENODEV;
+		helper = ofnode_get_by_phandle(phandle);
+		if (!ofnode_valid(helper) ||
+		    !ofnode_device_is_compatible(helper, "apple,t8132-mtp") ||
+		    !ofnode_read_bool(helper, "apple,live-handoff-capable"))
+			return -ENODEV;
+		index = ofnode_stringlist_search(helper, "reg-names", "sram");
+		if (index < 0)
+			return -ENODEV;
+		addr = ofnode_get_addr_size_index(helper, index, &size);
+		if (addr == FDT_ADDR_T_NONE || !size ||
+		    !IS_ALIGNED(addr, SZ_16K) || !IS_ALIGNED(size, SZ_16K))
+			return -ENODEV;
+	}
 
 	return 0;
 }

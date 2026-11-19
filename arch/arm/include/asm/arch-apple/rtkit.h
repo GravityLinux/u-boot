@@ -20,6 +20,7 @@ typedef int (*apple_rtkit_shmem_setup)(void *cookie,
 typedef void (*apple_rtkit_shmem_destroy)(void *cookie,
 					  struct apple_rtkit_buffer *buf);
 
+struct mbox_chan;
 struct apple_rtkit;
 
 struct apple_rtkit *apple_rtkit_init(struct mbox_chan *chan, void *cookie,
@@ -31,4 +32,5 @@ int apple_rtkit_set_ap_power(struct apple_rtkit *rtk, int pwrstate);
 int apple_rtkit_poll(struct apple_rtkit *rtk, ulong timeout);
 int apple_rtkit_shutdown(struct apple_rtkit *rtk, int pwrstate);
 
+int apple_rtkit_helper_handoff(void *blob);
 int apple_rtkit_helper_poll(struct udevice *dev, ulong timeout);
