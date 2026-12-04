@@ -1432,12 +1432,10 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 	if (ret)
 		return ret;
 
-	if (!fdt_node_check_compatible(blob, 0, "apple,j773g")) {
-		apple_radio_calibration(blob, "pci14e4,5f72", "brcm,taurus-bf-cal-blob",
-					"local-bd-address", "brcmbt4388", "bf", true);
-		apple_radio_calibration(blob, "pci14e4,4434", "brcm,cal-blob",
-					"local-mac-address", "brcmfmac4388", "cal", false);
-	}
+	apple_radio_calibration(blob, "pci14e4,5f72", "brcm,taurus-bf-cal-blob",
+				"local-bd-address", "brcmbt4388", "bf", true);
+	apple_radio_calibration(blob, "pci14e4,4434", "brcm,cal-blob",
+				"local-mac-address", "brcmfmac4388", "cal", false);
 
 	/*
 	 * Modify the "stdout-path" property under "/chosen" to point
