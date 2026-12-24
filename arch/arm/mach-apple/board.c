@@ -1211,6 +1211,33 @@ void build_mem_map(void)
 	mem_map[i - 1].size = size;
 }
 
+int arch_setup_dest_addr(void)
+{
+	const void *fdt = gd->fdt_blob;
+	int rsv, node;
+
+	if (current_el() != 2 || !fdt)
+		return 0;
+
+	rsv = fdt_path_offset(fdt, "/reserved-memory");
+	if (rsv < 0)
+		return 0;
+
+	fdt_for_each_subnode(node, fdt, rsv) {
+		if (fdt_node_check_compatible(fdt, node,
+					      "restricted-exec-pool") == 0) {
+			/*
+			 * Execute in-place inside CTXR-D while keeping stack,
+			 * malloc(), page tables, and FDT copy at ram_top.
+			 */
+			gd->flags |= GD_FLG_SKIP_RELOC;
+			break;
+		}
+	}
+
+	return 0;
+}
+
 void enable_caches(void)
 {
 	build_mem_map();
