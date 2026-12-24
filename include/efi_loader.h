@@ -944,6 +944,7 @@ int efi_disk_remove(void *ctx, struct event *event);
 int efi_memory_init(void);
 /* CTXR-D / restricted-exec-pool helpers */
 bool efi_exec_pool_overlaps(u64 start, u64 size);
+void efi_exec_pool_sync_fdt(void *fdt);
 void efi_restore_runtime_services(void);
 /* Adds new or overrides configuration table entry to the system table */
 efi_status_t efi_install_configuration_table(const efi_guid_t *guid, void *table);

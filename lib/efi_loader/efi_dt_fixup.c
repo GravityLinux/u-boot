@@ -202,6 +202,7 @@ efi_dt_fixup(struct efi_dt_fixup_protocol *this, void *dtb,
 		efi_carve_out_dt_rsv(dtb);
 
 	if (flags & EFI_DT_INSTALL_TABLE) {
+		efi_exec_pool_sync_fdt(dtb);
 		ret = efi_install_configuration_table(&efi_guid_fdt, dtb);
 		if (ret != EFI_SUCCESS) {
 			log_err("failed to install device tree\n");

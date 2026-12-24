@@ -7,6 +7,7 @@
 
 #define LOG_CATEGORY LOGC_EFI
 
+#include <cpu_func.h>
 #include <efi_loader.h>
 #include <fdtdec.h>
 #include <init.h>
@@ -46,11 +47,17 @@ static LIST_HEAD(efi_mem);
  * Executable allocation pool backed by /reserved-memory/restricted-exec-pool.
  * On platforms with hardware EL2 execution-range enforcement (e.g. Apple
  * CTXR-D in nosptm mode), all UEFI executable allocations must stay within
- * this window.
+ * this window, and the remaining free 16 KiB-aligned runs are handed off to
+ * Linux via updated restricted-exec-pool nodes while every allocated/scrap
+ * byte inside the pool is reserved via fdt_add_mem_rsv().
  */
+#define EFI_EXEC_POOL_MAX_FDT_REGIONS	8
+#define EFI_EXEC_POOL_OS_ALIGN		SZ_16K
+
 static u64 efi_exec_pool_base;
 static u64 efi_exec_pool_pages;
 static u8 *efi_exec_pool_bitmap;
+static u8 *efi_exec_pool_rt_bitmap;
 
 static bool efi_is_exec_mem_type(enum efi_memory_type type)
 {
@@ -114,6 +121,182 @@ bool efi_exec_pool_overlaps(u64 start, u64 size)
 	return end > efi_exec_pool_base && start < pool_end;
 }
 
+void efi_exec_pool_sync_fdt(void *fdt)
+{
+	struct {
+		u64 start;
+		u64 end;
+	} keep[EFI_EXEC_POOL_MAX_FDT_REGIONS];
+	unsigned int nr_keep = 0;
+	u64 pool_start, pool_end, cursor;
+	u64 page;
+	int rsv_off, sub, i, nr_rsv, addr_cells, size_cells;
+
+	if (!efi_exec_pool_bitmap)
+		return;
+
+	if (!fdt)
+		fdt = efi_get_configuration_table(&efi_guid_fdt);
+	if (!fdt || fdt_check_header(fdt))
+		return;
+
+	pool_start = efi_exec_pool_base;
+	pool_end = pool_start + (efi_exec_pool_pages << EFI_PAGE_SHIFT);
+
+	/* Drop previous mem_rsv entries overlapping the pool */
+	nr_rsv = fdt_num_mem_rsv(fdt);
+	for (i = nr_rsv - 1; i >= 0; i--) {
+		u64 r_addr, r_size, r_end;
+
+		if (fdt_get_mem_rsv(fdt, i, &r_addr, &r_size) != 0 || !r_size)
+			continue;
+		r_end = r_addr + r_size;
+		if (r_end > pool_start && r_addr < pool_end)
+			fdt_del_mem_rsv(fdt, i);
+	}
+
+	/* Drop previous restricted-exec-pool nodes */
+	rsv_off = fdt_path_offset(fdt, "/reserved-memory");
+	if (rsv_off < 0)
+		return;
+
+	for (;;) {
+		bool deleted = false;
+
+		fdt_for_each_subnode(sub, fdt, rsv_off) {
+			if (fdt_node_check_compatible(fdt, sub,
+						      "restricted-exec-pool") == 0) {
+				fdt_del_node(fdt, sub);
+				deleted = true;
+				break;
+			}
+		}
+		if (!deleted)
+			break;
+	}
+
+	/*
+	 * Collect up to EFI_EXEC_POOL_MAX_FDT_REGIONS largest 16 KiB-aligned
+	 * runs outside runtime-services allocations. Boot-time loader code
+	 * (GRUB, zboot) is dead after ExitBootServices() and Linux excludes
+	 * its own kernel image [_text, _end) when populating the pool.
+	 */
+	page = 0;
+	while (page < efi_exec_pool_pages) {
+		u64 run_start, run_end, a_start, a_end;
+
+		while (page < efi_exec_pool_pages &&
+		       efi_exec_pool_bit_get(efi_exec_pool_rt_bitmap, page))
+			page++;
+		if (page >= efi_exec_pool_pages)
+			break;
+		run_start = page;
+		while (page < efi_exec_pool_pages &&
+		       !efi_exec_pool_bit_get(efi_exec_pool_rt_bitmap, page))
+			page++;
+		run_end = page;
+
+		a_start = ALIGN(pool_start + (run_start << EFI_PAGE_SHIFT),
+				EFI_EXEC_POOL_OS_ALIGN);
+		a_end = ALIGN_DOWN(pool_start + (run_end << EFI_PAGE_SHIFT),
+				   EFI_EXEC_POOL_OS_ALIGN);
+		if (a_end <= a_start)
+			continue;
+
+		if (nr_keep < EFI_EXEC_POOL_MAX_FDT_REGIONS) {
+			keep[nr_keep].start = a_start;
+			keep[nr_keep].end = a_end;
+			nr_keep++;
+		} else {
+			unsigned int min_idx = 0;
+			u64 min_sz = keep[0].end - keep[0].start;
+
+			for (unsigned int k = 1; k < nr_keep; k++) {
+				u64 sz = keep[k].end - keep[k].start;
+
+				if (sz < min_sz) {
+					min_sz = sz;
+					min_idx = k;
+				}
+			}
+			if ((a_end - a_start) > min_sz) {
+				keep[min_idx].start = a_start;
+				keep[min_idx].end = a_end;
+			}
+		}
+	}
+
+	/* Sort kept runs ascending by start address */
+	for (unsigned int a = 0; a < nr_keep; a++) {
+		for (unsigned int b = a + 1; b < nr_keep; b++) {
+			if (keep[b].start < keep[a].start) {
+				u64 ts = keep[a].start, te = keep[a].end;
+
+				keep[a].start = keep[b].start;
+				keep[a].end = keep[b].end;
+				keep[b].start = ts;
+				keep[b].end = te;
+			}
+		}
+	}
+
+	addr_cells = fdt_address_cells(fdt, rsv_off);
+	size_cells = fdt_size_cells(fdt, rsv_off);
+	if (addr_cells < 1)
+		addr_cells = 2;
+	if (size_cells < 1)
+		size_cells = 2;
+
+	/* Emit updated /reserved-memory/restricted-exec-pool@* nodes */
+	for (unsigned int k = 0; k < nr_keep; k++) {
+		char name[64];
+		fdt32_t reg[4];
+		int reg_len = 0;
+		u64 addr = keep[k].start;
+		u64 size = keep[k].end - keep[k].start;
+		int node;
+
+		snprintf(name, sizeof(name), "restricted-exec-pool@%llx", addr);
+		node = fdt_add_subnode(fdt, rsv_off, name);
+		if (node < 0) {
+			log_err("EFI: failed to add %s: %s\n", name,
+				fdt_strerror(node));
+			continue;
+		}
+		fdt_setprop_string(fdt, node, "compatible",
+				   "restricted-exec-pool");
+		if (addr_cells == 2) {
+			reg[reg_len++] = cpu_to_fdt32(addr >> 32);
+			reg[reg_len++] = cpu_to_fdt32(addr & 0xffffffffU);
+		} else {
+			reg[reg_len++] = cpu_to_fdt32(addr);
+		}
+		if (size_cells == 2) {
+			reg[reg_len++] = cpu_to_fdt32(size >> 32);
+			reg[reg_len++] = cpu_to_fdt32(size & 0xffffffffU);
+		} else {
+			reg[reg_len++] = cpu_to_fdt32(size);
+		}
+		fdt_setprop(fdt, node, "reg", reg, reg_len * sizeof(fdt32_t));
+	}
+
+	/*
+	 * Reserve every byte in [pool_start, pool_end) not covered by a kept
+	 * restricted-exec-pool node so Linux never hands EL2-only pages to
+	 * the normal buddy allocator.
+	 */
+	cursor = pool_start;
+	for (unsigned int k = 0; k < nr_keep; k++) {
+		if (keep[k].start > cursor)
+			fdt_add_mem_rsv(fdt, cursor, keep[k].start - cursor);
+		cursor = keep[k].end;
+	}
+	if (pool_end > cursor)
+		fdt_add_mem_rsv(fdt, cursor, pool_end - cursor);
+
+	flush_cache((unsigned long)fdt, fdt_totalsize(fdt));
+}
+
 static void efi_exec_pool_init(void)
 {
 	const void *fdt = gd->fdt_blob;
@@ -155,8 +338,13 @@ static void efi_exec_pool_init(void)
 	efi_exec_pool_base = (u64)(uintptr_t)map_sysmem(best_start, 0);
 	efi_exec_pool_pages = best_size >> EFI_PAGE_SHIFT;
 	efi_exec_pool_bitmap = calloc((efi_exec_pool_pages + 7) >> 3, 1);
-	if (!efi_exec_pool_bitmap) {
+	efi_exec_pool_rt_bitmap = calloc((efi_exec_pool_pages + 7) >> 3, 1);
+	if (!efi_exec_pool_bitmap || !efi_exec_pool_rt_bitmap) {
 		log_err("EFI: failed to allocate restricted-exec-pool bitmap\n");
+		free(efi_exec_pool_bitmap);
+		free(efi_exec_pool_rt_bitmap);
+		efi_exec_pool_bitmap = NULL;
+		efi_exec_pool_rt_bitmap = NULL;
 		efi_exec_pool_base = 0;
 		efi_exec_pool_pages = 0;
 		return;
@@ -186,8 +374,10 @@ static void efi_exec_pool_init(void)
 			u64 p0 = (s - efi_exec_pool_base) >> EFI_PAGE_SHIFT;
 			u64 p1 = (e - efi_exec_pool_base) >> EFI_PAGE_SHIFT;
 
-			for (u64 p = p0; p < p1; p++)
+			for (u64 p = p0; p < p1; p++) {
 				efi_exec_pool_bit_set(efi_exec_pool_bitmap, p);
+				efi_exec_pool_bit_set(efi_exec_pool_rt_bitmap, p);
+			}
 		}
 	}
 
@@ -296,19 +486,28 @@ static efi_status_t efi_exec_pool_alloc(enum efi_allocate_type type,
 		return EFI_INVALID_PARAMETER;
 	}
 
-	for (u64 i = 0; i < pages; i++)
+	for (u64 i = 0; i < pages; i++) {
 		efi_exec_pool_bit_set(efi_exec_pool_bitmap, start_idx + i);
+		if (memory_type == EFI_RUNTIME_SERVICES_CODE)
+			efi_exec_pool_bit_set(efi_exec_pool_rt_bitmap,
+					      start_idx + i);
+	}
 
 	efi_addr = efi_exec_pool_base + (start_idx << EFI_PAGE_SHIFT);
 	ret = efi_update_memory_map(efi_addr, pages, memory_type, false, false);
 	if (ret != EFI_SUCCESS) {
-		for (u64 i = 0; i < pages; i++)
+		for (u64 i = 0; i < pages; i++) {
 			efi_exec_pool_bit_clear(efi_exec_pool_bitmap,
 						start_idx + i);
+			efi_exec_pool_bit_clear(efi_exec_pool_rt_bitmap,
+						start_idx + i);
+		}
 		return type == EFI_ALLOCATE_ADDRESS ?
 			EFI_NOT_FOUND : EFI_OUT_OF_RESOURCES;
 	}
 
+	if (memory_type == EFI_RUNTIME_SERVICES_CODE)
+		efi_exec_pool_sync_fdt(NULL);
 	*memory = efi_addr;
 
 	return EFI_SUCCESS;
@@ -317,6 +516,7 @@ static efi_status_t efi_exec_pool_alloc(enum efi_allocate_type type,
 static efi_status_t efi_exec_pool_free(uint64_t memory, efi_uintn_t pages)
 {
 	u64 start_idx;
+	bool was_rt = false;
 
 	if (!memory || (memory & EFI_PAGE_MASK) || !pages) {
 		printf("%s: illegal free 0x%llx, 0x%zx\n", __func__,
@@ -328,11 +528,20 @@ static efi_status_t efi_exec_pool_free(uint64_t memory, efi_uintn_t pages)
 		return EFI_NOT_FOUND;
 
 	start_idx = (memory - efi_exec_pool_base) >> EFI_PAGE_SHIFT;
-	for (u64 i = 0; i < pages; i++)
+	for (u64 i = 0; i < pages; i++) {
 		efi_exec_pool_bit_clear(efi_exec_pool_bitmap, start_idx + i);
+		if (efi_exec_pool_bit_get(efi_exec_pool_rt_bitmap,
+					  start_idx + i)) {
+			efi_exec_pool_bit_clear(efi_exec_pool_rt_bitmap,
+						start_idx + i);
+			was_rt = true;
+		}
+	}
 
 	efi_update_memory_map(memory, pages, EFI_BOOT_SERVICES_DATA,
 			      false, false);
+	if (was_rt)
+		efi_exec_pool_sync_fdt(NULL);
 
 	return EFI_SUCCESS;
 }
