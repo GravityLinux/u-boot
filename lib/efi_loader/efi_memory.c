@@ -8,6 +8,7 @@
 #define LOG_CATEGORY LOGC_EFI
 
 #include <efi_loader.h>
+#include <fdtdec.h>
 #include <init.h>
 #include <lmb.h>
 #include <log.h>
@@ -17,6 +18,7 @@
 #include <asm/cache.h>
 #include <asm/global_data.h>
 #include <asm/sections.h>
+#include <linux/libfdt.h>
 #include <linux/list_sort.h>
 #include <linux/sizes.h>
 
@@ -39,6 +41,285 @@ struct efi_mem_list {
 
 /* This list contains all memory map items */
 static LIST_HEAD(efi_mem);
+
+/*
+ * Executable allocation pool backed by /reserved-memory/restricted-exec-pool.
+ * On platforms with hardware EL2 execution-range enforcement (e.g. Apple
+ * CTXR-D in nosptm mode), all UEFI executable allocations must stay within
+ * this window.
+ */
+static u64 efi_exec_pool_base;
+static u64 efi_exec_pool_pages;
+static u8 *efi_exec_pool_bitmap;
+
+static bool efi_is_exec_mem_type(enum efi_memory_type type)
+{
+	switch (type) {
+	case EFI_LOADER_CODE:
+	case EFI_BOOT_SERVICES_CODE:
+	case EFI_RUNTIME_SERVICES_CODE:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static inline bool efi_exec_pool_bit_get(const u8 *bm, u64 idx)
+{
+	return !!(bm[idx >> 3] & (1U << (idx & 7)));
+}
+
+static inline void efi_exec_pool_bit_set(u8 *bm, u64 idx)
+{
+	bm[idx >> 3] |= (1U << (idx & 7));
+}
+
+static inline void efi_exec_pool_bit_clear(u8 *bm, u64 idx)
+{
+	bm[idx >> 3] &= ~(1U << (idx & 7));
+}
+
+static bool efi_exec_pool_contains(u64 addr, u64 pages)
+{
+	u64 pool_size;
+	u64 offset;
+
+	if (!efi_exec_pool_bitmap || !pages)
+		return false;
+
+	pool_size = efi_exec_pool_pages << EFI_PAGE_SHIFT;
+	if (addr < efi_exec_pool_base)
+		return false;
+
+	offset = addr - efi_exec_pool_base;
+	if (offset >= pool_size)
+		return false;
+
+	return pages <= ((pool_size - offset) >> EFI_PAGE_SHIFT);
+}
+
+static void efi_exec_pool_init(void)
+{
+	const void *fdt = gd->fdt_blob;
+	int rsv_off, sub;
+	u64 best_start = 0, best_size = 0;
+
+	if (!fdt || fdt_check_header(fdt))
+		return;
+
+	rsv_off = fdt_path_offset(fdt, "/reserved-memory");
+	if (rsv_off < 0)
+		return;
+
+	fdt_for_each_subnode(sub, fdt, rsv_off) {
+		fdt_addr_t addr;
+		fdt_size_t size;
+
+		if (fdt_node_check_compatible(fdt, sub,
+					      "restricted-exec-pool") != 0)
+			continue;
+		if (!fdtdec_get_is_enabled(fdt, sub))
+			continue;
+
+		addr = fdtdec_get_addr_size_auto_parent(fdt, rsv_off, sub,
+							"reg", 0, &size, false);
+		if (addr == FDT_ADDR_T_NONE || !size)
+			continue;
+
+		if (size > best_size) {
+			best_start = ALIGN(addr, EFI_PAGE_SIZE);
+			best_size = ALIGN_DOWN(addr + size, EFI_PAGE_SIZE) -
+				    best_start;
+		}
+	}
+
+	if (!best_size)
+		return;
+
+	efi_exec_pool_base = (u64)(uintptr_t)map_sysmem(best_start, 0);
+	efi_exec_pool_pages = best_size >> EFI_PAGE_SHIFT;
+	efi_exec_pool_bitmap = calloc((efi_exec_pool_pages + 7) >> 3, 1);
+	if (!efi_exec_pool_bitmap) {
+		log_err("EFI: failed to allocate restricted-exec-pool bitmap\n");
+		efi_exec_pool_base = 0;
+		efi_exec_pool_pages = 0;
+		return;
+	}
+
+	/* Ensure LMB does not hand pool memory to non-code allocations */
+	{
+		phys_addr_t paddr = best_start;
+
+		lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &paddr, best_size,
+			      LMB_NOOVERWRITE | LMB_NONOTIFY);
+	}
+
+	/*
+	 * If U-Boot is executing in-place inside the pool (e.g. proxy boot
+	 * without Stage 2 kernel exclusion), mark its image permanently busy.
+	 */
+	if (gd->flags & GD_FLG_SKIP_RELOC) {
+		u64 ub_start = (uintptr_t)__image_copy_start & ~EFI_PAGE_MASK;
+		u64 ub_end = ALIGN((uintptr_t)__image_copy_start + gd->mon_len,
+				   EFI_PAGE_SIZE);
+		u64 pool_end = efi_exec_pool_base + best_size;
+
+		if (ub_end > efi_exec_pool_base && ub_start < pool_end) {
+			u64 s = max(ub_start, efi_exec_pool_base);
+			u64 e = min(ub_end, pool_end);
+			u64 p0 = (s - efi_exec_pool_base) >> EFI_PAGE_SHIFT;
+			u64 p1 = (e - efi_exec_pool_base) >> EFI_PAGE_SHIFT;
+
+			for (u64 p = p0; p < p1; p++)
+				efi_exec_pool_bit_set(efi_exec_pool_bitmap, p);
+		}
+	}
+
+	/*
+	 * Expose free pool pages as EFI_BOOT_SERVICES_DATA (WB, not
+	 * EFI_CONVENTIONAL_MEMORY) so EFI callers skip them for normal RAM
+	 * while Linux still linearly maps them for restricted-exec-pool.
+	 */
+	efi_update_memory_map(efi_exec_pool_base, efi_exec_pool_pages,
+			      EFI_BOOT_SERVICES_DATA, false, false);
+
+	log_info("EFI: restricted-exec-pool 0x%llx..0x%llx (%llu MiB)\n",
+		 efi_exec_pool_base, efi_exec_pool_base + best_size,
+		 best_size >> 20);
+}
+
+static bool efi_exec_pool_find_run(u64 limit_page, u64 pages, u64 align_pages,
+				   u64 *start_out)
+{
+	u64 p = 0;
+
+	while (p < limit_page) {
+		u64 addr = efi_exec_pool_base + (p << EFI_PAGE_SHIFT);
+		u64 aligned = ALIGN(addr, align_pages << EFI_PAGE_SHIFT);
+		u64 start = (aligned - efi_exec_pool_base) >> EFI_PAGE_SHIFT;
+		u64 i;
+
+		if (start >= limit_page || pages > limit_page - start)
+			return false;
+
+		for (i = 0; i < pages; i++) {
+			if (efi_exec_pool_bit_get(efi_exec_pool_bitmap,
+						  start + i))
+				break;
+		}
+		if (i == pages) {
+			*start_out = start;
+			return true;
+		}
+		p = start + i + 1;
+	}
+
+	return false;
+}
+
+static efi_status_t efi_exec_pool_alloc(enum efi_allocate_type type,
+					enum efi_memory_type memory_type,
+					efi_uintn_t pages, uint64_t *memory)
+{
+	u64 start_idx = 0;
+	u64 efi_addr;
+	efi_status_t ret;
+
+	if (!pages || pages > efi_exec_pool_pages)
+		return EFI_OUT_OF_RESOURCES;
+
+	switch (type) {
+	case EFI_ALLOCATE_ADDRESS: {
+		if ((*memory & EFI_PAGE_MASK) ||
+		    !efi_exec_pool_contains(*memory, pages))
+			return EFI_NOT_FOUND;
+
+		start_idx = (*memory - efi_exec_pool_base) >> EFI_PAGE_SHIFT;
+		for (u64 i = 0; i < pages; i++) {
+			if (efi_exec_pool_bit_get(efi_exec_pool_bitmap,
+						  start_idx + i))
+				return EFI_NOT_FOUND;
+		}
+		break;
+	}
+	case EFI_ALLOCATE_ANY_PAGES:
+	case EFI_ALLOCATE_MAX_ADDRESS: {
+		u64 limit_page = efi_exec_pool_pages;
+		bool found = false;
+
+		if (type == EFI_ALLOCATE_MAX_ADDRESS) {
+			u64 pool_end = efi_exec_pool_base +
+				       (efi_exec_pool_pages << EFI_PAGE_SHIFT);
+
+			if (*memory < efi_exec_pool_base +
+			    ((u64)pages << EFI_PAGE_SHIFT) - 1)
+				return EFI_OUT_OF_RESOURCES;
+			if (*memory != ~0ULL && (*memory + 1) < pool_end)
+				limit_page = ((*memory + 1) -
+					      efi_exec_pool_base) >>
+					     EFI_PAGE_SHIFT;
+		}
+
+		/*
+		 * Prefer 2 MiB alignment for large code allocations (such as
+		 * an arm64 Linux Image loaded via LoadImage) so the EFI stub
+		 * can execute in-place without allocating a second copy.
+		 */
+		if (pages >= (SZ_2M >> EFI_PAGE_SHIFT))
+			found = efi_exec_pool_find_run(limit_page, pages,
+						       SZ_2M >> EFI_PAGE_SHIFT,
+						       &start_idx);
+		if (!found)
+			found = efi_exec_pool_find_run(limit_page, pages, 1,
+						       &start_idx);
+		if (!found)
+			return EFI_OUT_OF_RESOURCES;
+		break;
+	}
+	default:
+		return EFI_INVALID_PARAMETER;
+	}
+
+	for (u64 i = 0; i < pages; i++)
+		efi_exec_pool_bit_set(efi_exec_pool_bitmap, start_idx + i);
+
+	efi_addr = efi_exec_pool_base + (start_idx << EFI_PAGE_SHIFT);
+	ret = efi_update_memory_map(efi_addr, pages, memory_type, false, false);
+	if (ret != EFI_SUCCESS) {
+		for (u64 i = 0; i < pages; i++)
+			efi_exec_pool_bit_clear(efi_exec_pool_bitmap,
+						start_idx + i);
+		return type == EFI_ALLOCATE_ADDRESS ?
+			EFI_NOT_FOUND : EFI_OUT_OF_RESOURCES;
+	}
+
+	*memory = efi_addr;
+
+	return EFI_SUCCESS;
+}
+
+static efi_status_t efi_exec_pool_free(uint64_t memory, efi_uintn_t pages)
+{
+	u64 start_idx;
+
+	if (!memory || (memory & EFI_PAGE_MASK) || !pages) {
+		printf("%s: illegal free 0x%llx, 0x%zx\n", __func__,
+		       memory, pages);
+		return EFI_INVALID_PARAMETER;
+	}
+
+	if (!efi_exec_pool_contains(memory, pages))
+		return EFI_NOT_FOUND;
+
+	start_idx = (memory - efi_exec_pool_base) >> EFI_PAGE_SHIFT;
+	for (u64 i = 0; i < pages; i++)
+		efi_exec_pool_bit_clear(efi_exec_pool_bitmap, start_idx + i);
+
+	efi_update_memory_map(memory, pages, EFI_BOOT_SERVICES_DATA,
+			      false, false);
+
+	return EFI_SUCCESS;
+}
 
 #ifdef CONFIG_EFI_LOADER_BOUNCE_BUFFER
 void *efi_bounce_buffer;
@@ -457,6 +738,14 @@ efi_status_t efi_allocate_pages(enum efi_allocate_type type,
 	    (len >> EFI_PAGE_SHIFT) != (u64)pages)
 		return EFI_OUT_OF_RESOURCES;
 
+	if (efi_exec_pool_bitmap && efi_is_exec_mem_type(memory_type)) {
+		if (type != EFI_ALLOCATE_ADDRESS ||
+		    efi_exec_pool_contains(*memory, pages) ||
+		    memory_type == EFI_RUNTIME_SERVICES_CODE)
+			return efi_exec_pool_alloc(type, memory_type, pages,
+						   memory);
+	}
+
 	flags = LMB_NOOVERWRITE | LMB_NONOTIFY;
 	switch (type) {
 	case EFI_ALLOCATE_ANY_PAGES:
@@ -521,6 +810,9 @@ efi_status_t efi_free_pages(uint64_t memory, efi_uintn_t pages)
 	ret = efi_check_allocated(memory, true);
 	if (ret != EFI_SUCCESS)
 		return ret;
+
+	if (efi_exec_pool_contains(memory, pages))
+		return efi_exec_pool_free(memory, pages);
 
 	/* Sanity check */
 	if (!memory || (memory & EFI_PAGE_MASK) || !pages) {
@@ -903,6 +1195,8 @@ int efi_memory_init(void)
 	efi_add_known_memory();
 
 	add_u_boot_and_runtime();
+
+	efi_exec_pool_init();
 
 #ifdef CONFIG_EFI_LOADER_BOUNCE_BUFFER
 	/* Request a 32bit 64MB bounce buffer region */
