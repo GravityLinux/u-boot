@@ -942,6 +942,9 @@ int efi_disk_probe(void *ctx, struct event *event);
 int efi_disk_remove(void *ctx, struct event *event);
 /* Called by board init to initialize the EFI memory map */
 int efi_memory_init(void);
+/* CTXR-D / restricted-exec-pool helpers */
+bool efi_exec_pool_overlaps(u64 start, u64 size);
+void efi_restore_runtime_services(void);
 /* Adds new or overrides configuration table entry to the system table */
 efi_status_t efi_install_configuration_table(const efi_guid_t *guid, void *table);
 /* Sets up a loaded image */

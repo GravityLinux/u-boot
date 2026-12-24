@@ -100,6 +100,8 @@ void efi_carve_out_dt_rsv(void *fdt)
 	for (i = 0; i < nr_rsv; i++) {
 		if (fdt_get_mem_rsv(fdt, i, &addr, &size) != 0)
 			continue;
+		if (efi_exec_pool_overlaps(addr, size))
+			continue;
 		efi_reserve_memory(addr, size, true);
 	}
 
@@ -110,6 +112,12 @@ void efi_carve_out_dt_rsv(void *fdt)
 		while (subnode >= 0) {
 			fdt_addr_t fdt_addr;
 			fdt_size_t fdt_size;
+
+			if (fdt_node_check_compatible(fdt, subnode,
+						      "restricted-exec-pool") == 0) {
+				subnode = fdt_next_subnode(fdt, subnode);
+				continue;
+			}
 
 			/* check if this subnode has a reg property */
 			fdt_addr = fdtdec_get_addr_size_auto_parent(
@@ -129,6 +137,12 @@ void efi_carve_out_dt_rsv(void *fdt)
 			subnode = fdt_next_subnode(fdt, subnode);
 		}
 	}
+
+	/*
+	 * Preserve U-Boot runtime services inside an in-place CTXR-D window
+	 * when the DT mem_rsv covers the CTXR-D prefix.
+	 */
+	efi_restore_runtime_services();
 }
 
 /**

@@ -98,6 +98,22 @@ static bool efi_exec_pool_contains(u64 addr, u64 pages)
 	return pages <= ((pool_size - offset) >> EFI_PAGE_SHIFT);
 }
 
+bool efi_exec_pool_overlaps(u64 start, u64 size)
+{
+	u64 pool_end;
+	u64 end;
+
+	if (!efi_exec_pool_bitmap || !size)
+		return false;
+
+	pool_end = efi_exec_pool_base + (efi_exec_pool_pages << EFI_PAGE_SHIFT);
+	end = start + size;
+	if (end < start)
+		end = ~0ULL;
+
+	return end > efi_exec_pool_base && start < pool_end;
+}
+
 static void efi_exec_pool_init(void)
 {
 	const void *fdt = gd->fdt_blob;
@@ -1148,33 +1164,16 @@ __weak void efi_add_known_memory(void)
 {
 }
 
-/**
- * add_u_boot_and_runtime() - add U-Boot code to memory map
- *
- * Add memory regions for U-Boot's memory and for the runtime services code.
- */
-static void add_u_boot_and_runtime(void)
+void efi_restore_runtime_services(void)
 {
 	unsigned long runtime_start, runtime_end, runtime_pages;
 	unsigned long runtime_mask = EFI_PAGE_MASK;
-	unsigned long uboot_start, uboot_pages;
-	unsigned long uboot_stack_size = CONFIG_STACK_SIZE;
-	enum efi_memory_type uboot_type = (gd->flags & GD_FLG_SKIP_RELOC) ?
-		EFI_BOOT_SERVICES_DATA : EFI_BOOT_SERVICES_CODE;
 
-	/* Add U-Boot */
-	uboot_start = ((uintptr_t)map_sysmem(gd->start_addr_sp, 0) -
-		       uboot_stack_size) & ~EFI_PAGE_MASK;
-	uboot_pages = ((uintptr_t)map_sysmem(gd->ram_top - 1, 0) -
-		       uboot_start + EFI_PAGE_MASK) >> EFI_PAGE_SHIFT;
-	efi_update_memory_map(uboot_start, uboot_pages, uboot_type,
-			      false, false);
 #if defined(__aarch64__)
 	/*
 	 * Runtime Services must be 64KiB aligned according to the
 	 * "AArch64 Platforms" section in the UEFI spec (2.7+).
 	 */
-
 	runtime_mask = SZ_64K - 1;
 #endif
 
@@ -1188,6 +1187,29 @@ static void add_u_boot_and_runtime(void)
 	runtime_pages = (runtime_end - runtime_start) >> EFI_PAGE_SHIFT;
 	efi_update_memory_map(runtime_start, runtime_pages,
 			      EFI_RUNTIME_SERVICES_CODE, false, false);
+}
+
+/**
+ * add_u_boot_and_runtime() - add U-Boot code to memory map
+ *
+ * Add memory regions for U-Boot's memory and for the runtime services code.
+ */
+static void add_u_boot_and_runtime(void)
+{
+	unsigned long uboot_start, uboot_pages;
+	unsigned long uboot_stack_size = CONFIG_STACK_SIZE;
+	enum efi_memory_type uboot_type = (gd->flags & GD_FLG_SKIP_RELOC) ?
+		EFI_BOOT_SERVICES_DATA : EFI_BOOT_SERVICES_CODE;
+
+	/* Add U-Boot */
+	uboot_start = ((uintptr_t)map_sysmem(gd->start_addr_sp, 0) -
+		       uboot_stack_size) & ~EFI_PAGE_MASK;
+	uboot_pages = ((uintptr_t)map_sysmem(gd->ram_top - 1, 0) -
+		       uboot_start + EFI_PAGE_MASK) >> EFI_PAGE_SHIFT;
+	efi_update_memory_map(uboot_start, uboot_pages, uboot_type,
+			      false, false);
+
+	efi_restore_runtime_services();
 }
 
 int efi_memory_init(void)
