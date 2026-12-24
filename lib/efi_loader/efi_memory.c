@@ -867,13 +867,15 @@ static void add_u_boot_and_runtime(void)
 	unsigned long runtime_mask = EFI_PAGE_MASK;
 	unsigned long uboot_start, uboot_pages;
 	unsigned long uboot_stack_size = CONFIG_STACK_SIZE;
+	enum efi_memory_type uboot_type = (gd->flags & GD_FLG_SKIP_RELOC) ?
+		EFI_BOOT_SERVICES_DATA : EFI_BOOT_SERVICES_CODE;
 
 	/* Add U-Boot */
 	uboot_start = ((uintptr_t)map_sysmem(gd->start_addr_sp, 0) -
 		       uboot_stack_size) & ~EFI_PAGE_MASK;
 	uboot_pages = ((uintptr_t)map_sysmem(gd->ram_top - 1, 0) -
 		       uboot_start + EFI_PAGE_MASK) >> EFI_PAGE_SHIFT;
-	efi_update_memory_map(uboot_start, uboot_pages, EFI_BOOT_SERVICES_CODE,
+	efi_update_memory_map(uboot_start, uboot_pages, uboot_type,
 			      false, false);
 #if defined(__aarch64__)
 	/*

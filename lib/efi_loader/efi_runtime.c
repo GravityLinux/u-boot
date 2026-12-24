@@ -701,13 +701,21 @@ out:
 	return ret;
 }
 
-static __efi_runtime void efi_relocate_runtime_table(ulong offset)
+static ulong efi_runtime_base(void)
+{
+	if (gd->flags & GD_FLG_SKIP_RELOC)
+		return (ulong)__image_copy_start;
+	return gd->relocaddr;
+}
+
+static __efi_runtime void efi_relocate_runtime_table(ulong offset,
+						     ulong runtime_base)
 {
 	ulong patchoff;
 	void **pos;
 
 	/* Relocate the runtime services pointers */
-	patchoff = offset - gd->relocaddr;
+	patchoff = offset - runtime_base;
 	for (pos = (void **)&efi_runtime_services.get_time;
 	     pos <= (void **)&efi_runtime_services.query_variable_info; ++pos) {
 		if (*pos)
@@ -753,7 +761,7 @@ void efi_runtime_relocate(ulong offset, struct efi_mem_desc *map)
 		ulong *p;
 		ulong newaddr;
 
-		p = (void*)((ulong)rel->offset - base) + gd->relocaddr;
+		p = (void *)((ulong)rel->offset - base) + efi_runtime_base();
 
 		/*
 		 * The runtime services table is updated in
@@ -927,11 +935,15 @@ static efi_status_t EFIAPI efi_set_virtual_address_map(
 		struct efi_mem_desc *map;
 
 		map = (void*)virtmap + (descriptor_size * i);
-		if (map->type == EFI_RUNTIME_SERVICES_CODE) {
+		if (map->type == EFI_RUNTIME_SERVICES_CODE &&
+		    map->physical_start <= (uintptr_t)__efi_runtime_start &&
+		    (uintptr_t)__efi_runtime_start <
+		    map->physical_start + (map->num_pages << EFI_PAGE_SHIFT)) {
+			ulong runtime_base = efi_runtime_base();
 			ulong new_offset = map->virtual_start -
-					   map->physical_start + gd->relocaddr;
+					   map->physical_start + runtime_base;
 
-			efi_relocate_runtime_table(new_offset);
+			efi_relocate_runtime_table(new_offset, runtime_base);
 			efi_runtime_relocate(new_offset, map);
 			ret = EFI_SUCCESS;
 			goto out;

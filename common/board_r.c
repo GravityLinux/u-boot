@@ -169,6 +169,8 @@ static int initr_reloc_global_data(void)
 
 	if (!(gd->flags & GD_FLG_SKIP_RELOC))
 		efi_runtime_relocate(gd->relocaddr, NULL);
+	else if (IS_ENABLED(CONFIG_POSITION_INDEPENDENT))
+		efi_runtime_relocate((ulong)__image_copy_start, NULL);
 
 #endif
 	/*
