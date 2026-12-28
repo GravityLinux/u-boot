@@ -1165,7 +1165,8 @@ void build_mem_map(void)
 	else if (of_machine_is_compatible("apple,t8122"))
 		mem_map = t8122_mem_map;
 	else if (of_machine_is_compatible("apple,t8132") ||
-		 of_machine_is_compatible("apple,t8140"))
+		 of_machine_is_compatible("apple,t8140") ||
+		 of_machine_is_compatible("apple,t8142"))
 		mem_map = t8132_mem_map;
 	else if (of_machine_is_compatible("apple,t6030") ||
 		 of_machine_is_compatible("apple,t6031") ||
