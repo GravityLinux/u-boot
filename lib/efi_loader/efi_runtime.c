@@ -183,6 +183,12 @@ efi_status_t efi_init_runtime_supported(void)
 	rt_table->runtime_services_supported |= EFI_RT_SUPPORTED_RESET_SYSTEM;
 #endif
 
+	if (efi_psci_is_present()) {
+		rt_table->runtime_services_supported &=
+			~(EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP |
+			  EFI_RT_SUPPORTED_CONVERT_POINTER);
+	}
+
 	ret = efi_install_configuration_table(&efi_rt_properties_table_guid,
 					      rt_table);
 	return ret;
@@ -853,6 +859,11 @@ static efi_status_t EFIAPI efi_set_virtual_address_map(
 
 	EFI_ENTRY("%zx %zx %x %p", memory_map_size, descriptor_size,
 		  descriptor_version, virtmap);
+
+	if (efi_psci_is_present()) {
+		ret = EFI_UNSUPPORTED;
+		goto out;
+	}
 
 	if (descriptor_version != EFI_MEMORY_DESCRIPTOR_VERSION ||
 	    descriptor_size < sizeof(struct efi_mem_desc))

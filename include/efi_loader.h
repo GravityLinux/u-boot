@@ -949,6 +949,11 @@ int efi_memory_init(void);
 bool efi_exec_pool_overlaps(u64 start, u64 size);
 void efi_exec_pool_sync_fdt(void *fdt);
 void efi_restore_runtime_services(void);
+/* Prior-stage ARM PSCI-via-EFI runtime handoff helpers */
+void efi_psci_probe_fdt(void);
+bool efi_psci_is_present(void);
+void efi_psci_restore_memory(void);
+efi_status_t efi_psci_register(void);
 /* Adds new or overrides configuration table entry to the system table */
 efi_status_t efi_install_configuration_table(const efi_guid_t *guid, void *table);
 /* Sets up a loaded image */

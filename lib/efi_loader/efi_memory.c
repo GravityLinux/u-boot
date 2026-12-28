@@ -1431,6 +1431,7 @@ void efi_restore_runtime_services(void)
 	efi_update_memory_map(runtime_start, runtime_pages,
 			      EFI_RUNTIME_SERVICES_CODE, false, false);
 
+	efi_psci_restore_memory();
 }
 
 /**
@@ -1458,6 +1459,8 @@ static void add_u_boot_and_runtime(void)
 
 int efi_memory_init(void)
 {
+	efi_psci_probe_fdt();
+
 	efi_add_known_memory();
 
 	add_u_boot_and_runtime();
