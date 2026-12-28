@@ -153,13 +153,15 @@ static int get_rtkit_helper(struct udevice *dev)
 }
 
 /* Refuse unsupported ring firmware before DM probes its IOMMU. The FIFO
- * handoff below cannot unregister a Neo shared-memory ring, and replacing
- * the helper's firmware mappings would break the following Linux boot.
+ * handoff below cannot unregister a shared-memory ring, and quiescing
+ * M4/M5-family ring MTP firmware causes it to crash when Linux restarts it.
  */
 static int apple_mtp_kbd_of_to_plat(struct udevice *dev)
 {
-	if (device_is_compatible(dev, "apple,t8140-dockchannel-hid")) {
-		dev_warn(dev, "Neo MTP ring handoff is not supported; preserving firmware state\n");
+	if (device_is_compatible(dev, "apple,t8132-dockchannel-hid") ||
+	    device_is_compatible(dev, "apple,t8140-dockchannel-hid") ||
+	    device_is_compatible(dev, "apple,t8142-dockchannel-hid")) {
+		dev_warn(dev, "MTP ring handoff is not supported; preserving firmware state\n");
 		return -EOPNOTSUPP;
 	}
 	return 0;
