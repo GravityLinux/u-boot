@@ -760,8 +760,10 @@ static s64 efi_mem_carve_out(struct efi_mem_list *map,
  * @remove:			remove memory map
  * Return:			status code
  */
-efi_status_t efi_update_memory_map(u64 start, u64 pages, int memory_type,
-				   bool overlap_conventional, bool remove)
+static efi_status_t efi_update_memory_map_attr(u64 start, u64 pages,
+					       int memory_type, u64 attribute,
+					       bool overlap_conventional,
+					       bool remove)
 {
 	struct efi_mem_list *lmem;
 	struct efi_mem_list *newlist;
@@ -787,19 +789,7 @@ efi_status_t efi_update_memory_map(u64 start, u64 pages, int memory_type,
 	newlist->desc.physical_start = start;
 	newlist->desc.virtual_start = start;
 	newlist->desc.num_pages = pages;
-
-	switch (memory_type) {
-	case EFI_RUNTIME_SERVICES_CODE:
-	case EFI_RUNTIME_SERVICES_DATA:
-		newlist->desc.attribute = EFI_MEMORY_WB | EFI_MEMORY_RUNTIME;
-		break;
-	case EFI_MMAP_IO:
-		newlist->desc.attribute = EFI_MEMORY_RUNTIME;
-		break;
-	default:
-		newlist->desc.attribute = EFI_MEMORY_WB;
-		break;
-	}
+	newlist->desc.attribute = attribute;
 
 	/* Add our new map */
 	do {
@@ -873,6 +863,50 @@ efi_status_t efi_update_memory_map(u64 start, u64 pages, int memory_type,
 	}
 
 	return EFI_SUCCESS;
+}
+
+efi_status_t efi_update_memory_map(u64 start, u64 pages, int memory_type,
+				   bool overlap_conventional, bool remove)
+{
+	u64 attribute;
+
+	switch (memory_type) {
+	case EFI_RUNTIME_SERVICES_CODE:
+	case EFI_RUNTIME_SERVICES_DATA:
+		attribute = EFI_MEMORY_WB | EFI_MEMORY_RUNTIME;
+		break;
+	case EFI_MMAP_IO:
+		attribute = EFI_MEMORY_RUNTIME;
+		break;
+	default:
+		attribute = EFI_MEMORY_WB;
+		break;
+	}
+
+	return efi_update_memory_map_attr(start, pages, memory_type, attribute,
+					  overlap_conventional, remove);
+}
+
+/**
+ * efi_add_memory_map_attr() - add memory area with explicit UEFI attributes
+ *
+ * @start:		start address of the memory area
+ * @size:		length in bytes of the memory area
+ * @memory_type:	type of memory added
+ * @attribute:		UEFI memory descriptor attributes
+ *
+ * Return:		status code
+ */
+efi_status_t efi_add_memory_map_attr(u64 start, u64 size, int memory_type,
+				     u64 attribute)
+{
+	u64 pages;
+
+	pages = efi_size_in_pages(size + (start & EFI_PAGE_MASK));
+	start &= ~EFI_PAGE_MASK;
+
+	return efi_update_memory_map_attr(start, pages, memory_type, attribute,
+					  false, false);
 }
 
 /**
@@ -1396,6 +1430,7 @@ void efi_restore_runtime_services(void)
 	runtime_pages = (runtime_end - runtime_start) >> EFI_PAGE_SHIFT;
 	efi_update_memory_map(runtime_start, runtime_pages,
 			      EFI_RUNTIME_SERVICES_CODE, false, false);
+
 }
 
 /**

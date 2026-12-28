@@ -268,6 +268,8 @@ enum efi_memory_type {
 #define EFI_MEMORY_CPU_CRYPTO	((u64)0x0000000000080000ULL)	/* cryptographically protectable */
 #define EFI_MEMORY_HOT_PLUGGABLE \
 				((u64)0x0000000000100000ULL)	/* hot pluggable */
+#define EFI_MEMORY_ISA_MASK	((u64)0x0ffff00000000000ULL)	/* ISA-specific attributes */
+#define EFI_MEMORY_ISA_VALID	((u64)0x4000000000000000ULL)	/* EFI_MEMORY_ISA_MASK is valid */
 #define EFI_MEMORY_RUNTIME	((u64)0x8000000000000000ULL)	/* range requires runtime mapping */
 #define EFI_MEM_DESC_VERSION	1
 
