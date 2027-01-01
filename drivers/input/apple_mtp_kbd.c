@@ -281,16 +281,18 @@ static int apple_mtp_kbd_probe(struct udevice *dev)
 static int apple_mtp_kbd_bind(struct udevice *dev)
 {
 	/*
-	 * M4-family MTP firmware (T8132, T604x, T8140) does not survive a
-	 * quiesce and the MTP cannot be reset, so once started here it must be
-	 * adopted by the OS. Start it only when the OS device tree says its
-	 * kernel does that; otherwise leave the MTP to the OS to boot from
-	 * cold.
+	 * M4/M5-family MTP firmware (T8132, T604x, T8140, T8142, T6050) does
+	 * not survive a quiesce and the MTP cannot be reset, so once started
+	 * here it must be adopted by the OS. Start it only when the OS device
+	 * tree says its kernel does that; otherwise leave the MTP to the OS to
+	 * boot from cold.
 	 */
 	if (of_machine_is_compatible("apple,t8132") ||
 	    of_machine_is_compatible("apple,t6040") ||
 	    of_machine_is_compatible("apple,t6041") ||
-	    of_machine_is_compatible("apple,t8140")) {
+	    of_machine_is_compatible("apple,t8140") ||
+	    of_machine_is_compatible("apple,t8142") ||
+	    of_machine_is_compatible("apple,t6050")) {
 		u32 phandle;
 		int index;
 		ofnode helper;
@@ -328,13 +330,17 @@ static int apple_mtp_kbd_remove(struct udevice *dev)
 		priv->helper = NULL;
 	}
 
-	/* Drain the FIFO */
-	while (readl(priv->local + DATA_RX_COUNT)) {
+	/* Drain complete packets from the FIFO */
+	while (readl(priv->local + DATA_RX_COUNT) >= sizeof(struct dchid_hdr)) {
 		if (apple_mtp_kbd_check(input) < 0) {
 			dev_err(dev, "Failed to drain FIFO\n");
 			break;
 		}
 	}
+
+	/* Discard any partial trailing bytes so remove cannot spin forever */
+	while (readl(priv->local + DATA_RX_COUNT))
+		readl(priv->local + DATA_RX8);
 
 	/* Stuff init messages back into FIFO for the next stage to find */
 	for (i = 0; i < priv->init_size; i++)

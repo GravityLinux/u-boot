@@ -107,9 +107,9 @@ static int rtkit_helper_probe(struct udevice *dev)
 		return ret;
 
 	/*
-	 * M4-family MTP (T8132, T604x, T8140) cannot resume after quiesce.
-	 * The matching OS helper adopts a live session when the DT marks it
-	 * live-handoff-capable and provides its private SRAM tail.
+	 * M4/M5-family MTP (T8132, T604x, T8140, T8142, T6050) cannot resume
+	 * after quiesce. The matching OS helper adopts a live session when the
+	 * DT marks it live-handoff-capable and provides its private SRAM tail.
 	 */
 	if (device_is_compatible(dev, "apple,mtp") &&
 	    dev_read_bool(dev, "apple,live-handoff-capable")) {
