@@ -269,7 +269,8 @@ static int apple_mtp_kbd_probe(struct udevice *dev)
 	input_add_tables(input, false);
 	strcpy(sdev->name, "mtpkbd");
 
-	if (device_is_compatible(priv->helper, "apple,t8132-mtp")) {
+	if (device_is_compatible(priv->helper, "apple,mtp") &&
+	    dev_read_bool(priv->helper, "apple,live-handoff-capable")) {
 		ret = apple_mtp_kbd_enable(dev);
 		if (ret)
 			return ret;
@@ -280,12 +281,16 @@ static int apple_mtp_kbd_probe(struct udevice *dev)
 static int apple_mtp_kbd_bind(struct udevice *dev)
 {
 	/*
-	 * The T8132 MTP firmware does not survive a quiesce and the MTP cannot
-	 * be reset, so once started here it must be adopted by the OS. Start it
-	 * only when the OS device tree says its kernel does that; otherwise
-	 * leave the MTP to the OS to boot from cold.
+	 * M4-family MTP firmware (T8132, T604x, T8140) does not survive a
+	 * quiesce and the MTP cannot be reset, so once started here it must be
+	 * adopted by the OS. Start it only when the OS device tree says its
+	 * kernel does that; otherwise leave the MTP to the OS to boot from
+	 * cold.
 	 */
-	if (of_machine_is_compatible("apple,t8132")) {
+	if (of_machine_is_compatible("apple,t8132") ||
+	    of_machine_is_compatible("apple,t6040") ||
+	    of_machine_is_compatible("apple,t6041") ||
+	    of_machine_is_compatible("apple,t8140")) {
 		u32 phandle;
 		int index;
 		ofnode helper;
@@ -296,7 +301,7 @@ static int apple_mtp_kbd_bind(struct udevice *dev)
 			return -ENODEV;
 		helper = ofnode_get_by_phandle(phandle);
 		if (!ofnode_valid(helper) ||
-		    !ofnode_device_is_compatible(helper, "apple,t8132-mtp") ||
+		    !ofnode_device_is_compatible(helper, "apple,mtp") ||
 		    !ofnode_read_bool(helper, "apple,live-handoff-capable"))
 			return -ENODEV;
 		index = ofnode_stringlist_search(helper, "reg-names", "sram");

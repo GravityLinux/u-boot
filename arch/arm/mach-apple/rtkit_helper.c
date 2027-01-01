@@ -107,10 +107,12 @@ static int rtkit_helper_probe(struct udevice *dev)
 		return ret;
 
 	/*
-	 * T8132 MTP cannot resume after quiesce. The matching OS helper
-	 * adopts a live session when the DT provides its private SRAM tail.
+	 * M4-family MTP (T8132, T604x, T8140) cannot resume after quiesce.
+	 * The matching OS helper adopts a live session when the DT marks it
+	 * live-handoff-capable and provides its private SRAM tail.
 	 */
-	if (device_is_compatible(dev, "apple,t8132-mtp")) {
+	if (device_is_compatible(dev, "apple,mtp") &&
+	    dev_read_bool(dev, "apple,live-handoff-capable")) {
 		fdt_size_t size;
 		fdt_addr_t addr = dev_read_addr_size_name(dev, "sram", &size);
 
@@ -173,7 +175,7 @@ int apple_rtkit_helper_handoff(void *blob)
 {
 	struct rtkit_helper_priv *priv;
 	struct udevice *dev, *kbd;
-	ofnode node = ofnode_by_compatible(ofnode_null(), "apple,t8132-mtp");
+	ofnode node = ofnode_by_compatible(ofnode_null(), "apple,mtp");
 	ofnode hid = ofnode_by_compatible(ofnode_null(), "apple,dockchannel-hid");
 	int offset;
 
@@ -186,7 +188,7 @@ int apple_rtkit_helper_handoff(void *blob)
 	priv = dev_get_priv(dev);
 	if (!priv->keep_running)
 		return 0;
-	offset = fdt_node_offset_by_compatible(blob, -1, "apple,t8132-mtp");
+	offset = fdt_node_offset_by_compatible(blob, -1, "apple,mtp");
 	if (offset < 0)
 		return 0;
 	return fdt_setprop_empty(blob, offset, "apple,rtkit-live-handoff");
